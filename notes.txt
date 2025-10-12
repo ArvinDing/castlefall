@@ -1,3 +1,9 @@
+Backend 
+cargo run
+
+Frontend
+npm start
+
 Goals
 - add scoring
 - ensure disconnect handled properly

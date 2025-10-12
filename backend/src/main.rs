@@ -3,6 +3,8 @@ use axum::{
     response::{sse::{Event, Sse}, IntoResponse},
     routing::get,
     Router,
+    Json,
+    serve
 };
 use futures::stream::Stream;
 use serde::{Deserialize, Serialize};
@@ -12,32 +14,49 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio::sync::broadcast;
+use tokio::net::TcpListener;
+
+#[derive(Clone, Debug, Serialize)]
+struct Player {
+    name: String,
+    score: i32
+}
 
 #[derive(Clone)]
 struct Room {
-    names: Vec<String>,
+    players: Vec<Player>,
     round_num: i32,
     words: Vec<String>,
     assignments: Assignments,
     tx: broadcast::Sender<String>,
 }
 
+#[derive(Serialize, Clone)]
+#[serde(tag = "type")] // include the variant name in the serialized JSON
+enum RoomEvent {
+    Join { player: String, room: String },
+    Kick { player: String, room: String },
+    RoundStart { room: String, assignments: Vec<(String, String)> },
+    Message { room: String, message: String },
+}
+
+
+#[derive(Serialize, Debug, Clone)]
+struct Assignments {
+    pairs: Vec<(String, String)>, // (player, word)
+}
+
 impl Room {
     fn new() -> Self {
         let (tx, _rx) = broadcast::channel(100);
         Self {
-            names: vec![],
+            players: vec![],
             round_num: 0,
             words: vec![],
             assignments: Assignments::new(),
             tx,
         }
     }
-}
-
-#[derive(Serialize, Debug, Clone)]
-struct Assignments {
-    pairs: Vec<(String, String)>, // (player, word)
 }
 
 use rand::seq::SliceRandom;
@@ -48,7 +67,7 @@ impl Assignments {
         Self { pairs: Vec::new() }
     }
 
-    fn assign_random_words(&mut self, words: &[String], players: &[String]) {
+    fn assign_random_words(&mut self, words: &[String], players: &[Player]) {
         if words.len() < 2 {
             panic!("Need at least 2 words to assign players");
         }
@@ -68,10 +87,10 @@ impl Assignments {
 
         // Assign first half to word1, second half to word2
         for player in shuffled_players.iter().take(half) {
-            self.pairs.push((player.clone(), word1.clone()));
+            self.pairs.push((player.name.clone(), word1.clone()));
         }
         for player in shuffled_players.iter().skip(half) {
-            self.pairs.push((player.clone(), word2.clone()));
+            self.pairs.push((player.name.clone(), word2.clone()));
         }
     }
 
@@ -89,9 +108,8 @@ struct AppState {
 #[derive(Serialize)]
 struct RoomStateView {
     round_num: i32,
-    names: Vec<String>,
+    players: Vec<Player>,
     word_list: Vec<String>,
-    assignments: Assignments,
 }
 
 #[derive(Deserialize)]
@@ -107,11 +125,12 @@ struct KickParams {
 }
 
 #[derive(Deserialize)]
-struct NextRoundParams {
+struct StartRoundParams {
     room: String,
 }
 
-use axum::Json;
+use tower_http::cors::{CorsLayer, Any};
+
 
 // ========================= Handlers =========================
 
@@ -122,17 +141,24 @@ async fn join_handler(
     let mut rooms = state.rooms.lock().unwrap();
     let room = rooms.entry(params.room.clone()).or_insert_with(Room::new);
 
-    if !room.names.contains(&params.name) {
-        room.names.push(params.name.clone());
+    if !room.players.iter().any(|p| p.name == params.name) {
+        room.players.push(Player {name: params.name.clone(),score: 0});
     }
 
-    let _ = room.tx.send(format!("JOIN, {}, {}", params.name, params.room));
+    let event = RoomEvent::Join {
+        player: params.name.clone(),
+        room: params.room.clone(),
+    };
+
+    let json = serde_json::to_string(&event).unwrap();
+
+    println! ("{}",json);
+    let _ = room.tx.send(json);
 
     let view = RoomStateView {
         round_num: room.round_num,
-        names: room.names.clone(),
+        players: room.players.clone(),
         word_list: room.words.clone(),
-        assignments: room.assignments.clone(),
     };
 
     Json(view)
@@ -145,15 +171,15 @@ async fn kick_handler(
     let mut rooms = state.rooms.lock().unwrap();
 
     if let Some(room) = rooms.get_mut(&params.room) {
-        if let Some(pos) = room.names.iter().position(|n| n == &params.name) {
-            room.names.remove(pos);
+        if let Some(pos) = room.players.iter().position(|n| n.name == params.name) {
+            room.players.remove(pos);
             room.assignments.remove_player(&params.name);
 
             let _ = room.tx.send(format!("KICK, {}, {}", params.name, params.room));
 
             return format!(
                 "{} removed. Room {} now has members: {:?}",
-                params.name, params.room, room.names
+                params.name, params.room, room.players
             );
         } else {
             return format!("{} is not in room {}", params.name, params.room);
@@ -165,7 +191,7 @@ async fn kick_handler(
 
 async fn start_round_handler(
     State(state): State<AppState>,
-    Query(params): Query<NextRoundParams>,
+    Query(params): Query<StartRoundParams>,
 ) -> impl IntoResponse {
     let mut rooms = state.rooms.lock().unwrap();
 
@@ -182,7 +208,7 @@ async fn start_round_handler(
         .collect();
 
         room.assignments = Assignments::new();
-        room.assignments.assign_random_words(&room.words, &room.names);
+        room.assignments.assign_random_words(&room.words, &room.players);
         let _ = room.tx.send(format!("ROUND_START, {}", params.room));
 
         format!("Round started in room {}! Round number: {} Assignments: {:?}", params.room, room.round_num, room.assignments)
@@ -196,13 +222,18 @@ async fn events_handler(
     Query(params): Query<JoinParams>,
 ) -> Sse<impl Stream<Item = Result<Event, axum::Error>>> {
     let rooms = state.rooms.lock().unwrap();
-    let room = rooms.get(&params.room).expect("Room must exist");
-
-    let mut rx = room.tx.subscribe();
+    
+    let mut rx_opt = rooms.get(&params.room).map(|room| room.tx.subscribe());
 
     let stream = async_stream::stream! {
-        while let Ok(msg) = rx.recv().await {
-            yield Ok(Event::default().data(msg));
+        if let Some(mut rx) = rx_opt.take() {
+            // Room exists, yield messages as they arrive
+            while let Ok(msg) = rx.recv().await {
+                yield Ok(Event::default().data(msg));
+            }
+        } else {
+            // Room doesn't exist, yield a single message
+            yield Ok(Event::default().data(format!(" Room {} does not exist", params.room)));
         }
     };
 
@@ -216,18 +247,23 @@ async fn main() {
     let state = AppState {
         rooms: Arc::new(Mutex::new(HashMap::new())),
     };
+    let cors = CorsLayer::new()
+    .allow_origin(Any)  
+    .allow_methods(Any);
 
+    
     let app = Router::new()
-        .route("/join", get(join_handler))
-        .route("/kick", get(kick_handler))
-        .route("/events", get(events_handler))
-        .route("/next_round", get(start_round_handler))
-        .with_state(state);
+    .route("/join", get(join_handler))
+    .route("/kick", get(kick_handler))
+    .route("/events", get(events_handler))
+    .route("/start_round", get(start_round_handler))
+    .with_state(state)
+    .layer(cors);
 
     let addr = SocketAddr::from(([127, 0, 0, 1], 3000));
     println!("Server running at http://{}/", addr);
 
-    axum::serve(tokio::net::TcpListener::bind(addr).await.unwrap(), app)
-        .await
-        .unwrap();
+
+    let listener = TcpListener::bind(addr).await.unwrap();
+    serve(listener, app).await.unwrap();
 }

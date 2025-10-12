@@ -1,65 +1,91 @@
 import { useEffect, useState } from "react";
-import './App.css';
+import "./App.css";
 
 function App() {
-  const [messages, setMessages] = useState(["asd","asd","asd","asd","asd","asd","asd","asd","asd","asd","asd","asd"]);
+  const [messages, setMessages] = useState([]);
   const [name, setName] = useState("");
   const [room, setRoom] = useState("");
   const [round, setRound] = useState(0);
-  const [words, setWords] = useState(["apple","banana","pear", "apple","banana","pear", "apple","banana","pear","apple","banana","pear"]);
-  const [yourWord, setYourWord] = useState("apple");
-  const [declarationStarted, setDeclarationStarted] = useState(false);
+  const [roundOn, setRoundOn] = useState(false);
 
-  const [joined, setJoined] = useState(false); // new state
-  const [players, setPlayers] = useState([]); // track players in room
+  const [words, setWords] = useState(["apple", "banana", "pear", "apple", "banana", "pear", "apple", "banana", "pear", "apple", "banana", "pear"]);
+  const [yourWord, _setYourWord] = useState("apple");
+
+  const [joined, setJoined] = useState(false);  // new state
+
+  const [declarationStarted, _setDeclarationStarted] = useState(false); 
+  const [timeLeft, _setTimeLeft] = useState(60); // 60 seconds
+
+
+  const [players, setPlayers] = useState([["arv", 1], ["neil", 2], ["suhas", 2]]); // track players in room
   useEffect(() => {
     if (room) {
-      document.title = `Castlefall Room: ${room}`;
+      document.title = `Room ${room}`;
     } else {
       document.title = "Castlefall";
     }
   }, [room]);
-
+ 
   // Connect to SSE (mocked for now)
   useEffect(() => {
-    const events = new EventSource("http://127.0.0.1:3000/events");
+
+    if (!joined || !name || !room ) return;  
+
+    const events = new EventSource(`http://127.0.0.1:3000/events?name=${encodeURIComponent(name)}&room=${encodeURIComponent(room)}`);
     events.onmessage = (event) => {
       setMessages((prev) => [...prev, event.data]);
 
-      // if the event is a join message, update players
-      if (event.data.includes("joined room")) {
-        const nameInMessage = event.data.split(" joined room")[0];
-        setPlayers((prev) => {
-          if (!prev.includes(nameInMessage)) return [...prev, nameInMessage];
-          return prev;
-        });
+      const info = JSON.parse(event.data);
+      if (info["type"]=="Join"){
+        setPlayers((players)=>[...players, { name: info["player"], score: 0 }] );
       }
+
+      console.log("event", event);      
     };
-    return () => events.close();
-  }, []);
+    return () => events.close(); 
+  }, [joined, name, room]);
 
-  const joinRoom = async () => {
-    console.log(`Mock join: name=${name}, room=${room}`);
+  const joinRoom = async() => {
+    console.log(`Joining: name=${name}, room=${room}`);
 
-    // simulate server response delay
-    await new Promise((res) => setTimeout(res, 500));
+    try {
+    // Make GET request with query params
+      const response = await fetch(
+        `http://127.0.0.1:3000/join?name=${encodeURIComponent(name)}&room=${encodeURIComponent(room)}`
+      );
 
-    // pretend server broadcasts a message
-    const joinMsg = `${name} joined room ${room} (mocked)`;
-    setMessages((prev) => [...prev, joinMsg]);
+      if (!response.ok) {
+        throw new Error(`Server error: ${response.status}`);
+      }
 
-    // add current user to players
-    setPlayers((prev) => [...prev, name]);
-    setRound(0);
-    // hide the join form
-    setJoined(true);
+      // If your server returns JSON data
+      const data = await response.json();
+      console.log("Server response:", data);
+  
+      setPlayers(data.players);
+      setRound(data.round_num);
+      setWords(data.word_list);
+      setJoined(true);
+    } catch (err) {
+      console.error("Failed to join room:", err);
+      alert("Failed to join room. Is the server running?");
+    }
   };
 
   const startDeclaration = () => {
     console.log("Declaration started");
   };
 
- return (
+  const startRound = () => {
+    console.log("Start round");
+
+  };
+
+  const iWin = () => {
+    console.log("I win");
+  };
+
+  return (
     <div style={{ padding: "2rem" }}>
       
      
@@ -82,8 +108,8 @@ function App() {
       ) : (
         <div>
 
-           <h3 style={{ marginTop: "2rem" }}>Log</h3>
-           <div className="messages-container">
+          <h3 style={{ marginTop: "2rem" }}>Log</h3>
+          <div className="messages-container">
             <ul>
               {messages.map((msg, i) => (
                 <li key={i}>{msg}</li>
@@ -93,13 +119,13 @@ function App() {
 
           <h3>Round {round}</h3>
           <h3>Players </h3>
-            <div  className="words-grid">
-            {players.map((player, i) => (
+          <div className="words-grid">
+            {players.map(({ name, score }, i) => (
               <div
                 key={i}
                 className="word-item"
               >
-                {player}
+                {name}: {score}
               </div>
             ))}
           </div>
@@ -120,11 +146,10 @@ function App() {
             Your word is {yourWord}
           </div>
 
-       <div
+          <div
             style={{
               display: "flex",
               flexDirection: "column",
-              gap: "1rem",
               alignItems: "flex-start" // aligns buttons to the left
             }}
           >
@@ -133,15 +158,22 @@ function App() {
                 Start Declaration
               </button>
             )}
-
+            {!roundOn && (
+              <button onClick={startRound} className="button-modern">
+                Start Round
+              </button> 
+            )}
             {!declarationStarted && (
-              <button onClick={startDeclaration} className="button-modern">
-                I won!
-              </button>
+              <button onClick={iWin} className="button-modern">
+                Shot Fired
+              </button> 
             )}
           </div>
 
-
+             
+          {declarationStarted?(
+            <div>Time left: {timeLeft} </div>) :(<div></div>)
+          }
         </div>
       )}
 
