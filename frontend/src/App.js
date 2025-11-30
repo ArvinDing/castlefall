@@ -33,10 +33,9 @@ function App() {
 
     const events = new EventSource(`http://127.0.0.1:3000/events?name=${encodeURIComponent(name)}&room=${encodeURIComponent(room)}`);
     events.onmessage = (event) => {
-      setMessages((prev) => [...prev, event.data]);
-
       const info = JSON.parse(event.data);
-      if (info["type"]=="Join"){
+      setMessages((prev) => [...prev, info]);
+      if (info["type"]==="Join"){
         setPlayers((players)=>[...players, { name: info["player"], score: 0 }] );
       }
 
@@ -76,13 +75,35 @@ function App() {
     console.log("Declaration started");
   };
 
-  const startRound = () => {
+  const startRound = async() => {
     console.log("Start round");
+    try {
+      const response = await fetch (
+        `http://127.0.0.1:3000/start_round?room=${encodeURIComponent(room)}`
+      );
+      if (!response.ok) {
+        throw new Error(`Server error: ${response.status}`);
+      }
+      const data = await response;
+      console.log("Server response:", data);
 
+      // setWords(data.assignments);
+      // setYourWord(data.word);
+      setRoundOn(true);
+    } catch (err) {
+      console.error("Failed to start round:", err);
+      alert("Failed to start round.");
+    }
   };
 
   const iWin = () => {
     console.log("I win");
+    try {
+      setRoundOn(false);
+    } catch (err) {
+      console.error("Failed to declare win:", err);
+      alert("Failed to declare win.");
+    }
   };
 
   return (
@@ -91,6 +112,7 @@ function App() {
      
       {!joined ? (
         <div style={{ marginBottom: "2rem" }}>
+          <h3> Castlefall </h3>
           <input
             placeholder="Name"
             value={name}
@@ -111,9 +133,15 @@ function App() {
           <h3 style={{ marginTop: "2rem" }}>Log</h3>
           <div className="messages-container">
             <ul>
-              {messages.map((msg, i) => (
-                <li key={i}>{msg}</li>
-              ))}
+              {messages.map((msg, i) => {
+                if (msg["type"]==="Join") {
+                  return <li key={i}>Player {msg["player"]} joined the game.</li>
+                } else if (msg["type"]==="RoundStart") {
+                  return <li key={i}>Round has started.</li>
+                } else {
+                  return <li key={i}>{msg}</li>
+                }
+              })}
             </ul>
           </div>
 

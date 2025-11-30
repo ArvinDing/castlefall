@@ -152,8 +152,8 @@ async fn join_handler(
 
     let json = serde_json::to_string(&event).unwrap();
 
-    println! ("{}",json);
-    let _ = room.tx.send(json);
+    // println! ("{}",json);
+    let _ = room.tx.send(json); // ** where the event message is sent through sse to clients **
 
     let view = RoomStateView {
         round_num: room.round_num,
@@ -175,6 +175,9 @@ async fn kick_handler(
             room.players.remove(pos);
             room.assignments.remove_player(&params.name);
 
+            // let json = serde_json::to_string(&event).unwrap();
+
+            println! ("{}", format!("KICK, {}, {}", params.name, params.room));
             let _ = room.tx.send(format!("KICK, {}, {}", params.name, params.room));
 
             return format!(
@@ -209,8 +212,23 @@ async fn start_round_handler(
 
         room.assignments = Assignments::new();
         room.assignments.assign_random_words(&room.words, &room.players);
-        let _ = room.tx.send(format!("ROUND_START, {}", params.room));
+        let event = RoomEvent::RoundStart {
+            room: params.room.clone(),
+            assignments: room.assignments.pairs.clone(),
+        };
 
+// enum RoomEvent {
+//     Join { player: String, room: String },
+//     Kick { player: String, room: String },
+//     RoundStart { room: String, assignments: Vec<(String, String)> },
+//     Message { room: String, message: String },
+// }
+
+        let json = serde_json::to_string(&event).unwrap();
+        println! ("{}",json);
+        let _ = room.tx.send(json);
+
+        println! ("Round started in room {}! Round number: {} Assignments: {:?}", params.room, room.round_num, room.assignments);   
         format!("Round started in room {}! Round number: {} Assignments: {:?}", params.room, room.round_num, room.assignments)
     } else {
         format!("Room {} does not exist", params.room)
