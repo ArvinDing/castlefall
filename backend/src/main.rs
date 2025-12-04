@@ -34,9 +34,13 @@ struct Room {
 #[derive(Serialize, Clone)]
 #[serde(tag = "type")] // include the variant name in the serialized JSON
 enum RoomEvent {
-    Join { player: String, room: String },
+    // Join { player: String, room: String },
+    Join { player: String },
     Kick { player: String, room: String },
-    RoundStart { room: String, assignments: Vec<(String, String)> },
+    // RoundStart { room: String, assignments: Vec<(String, String)> },
+    RoundStart { assignments: Vec<(String, String)>, round_num: i32, player: String },
+    StartDeclaration { player: String },
+    ShotsFired { player: String },
     Message { room: String, message: String },
 }
 
@@ -126,6 +130,19 @@ struct KickParams {
 
 #[derive(Deserialize)]
 struct StartRoundParams {
+    name: String,
+    room: String,
+}
+
+#[derive(Deserialize)]
+struct StartDeclarationParams {
+    name: String,
+    room: String,
+}
+
+#[derive(Deserialize)]
+struct ShotsFiredParams {
+    name: String,
     room: String,
 }
 
@@ -140,22 +157,20 @@ async fn join_handler(
 ) -> Json<RoomStateView> {
     let mut rooms = state.rooms.lock().unwrap();
     let room = rooms.entry(params.room.clone()).or_insert_with(Room::new);
-
+    
     if !room.players.iter().any(|p| p.name == params.name) {
         room.players.push(Player {name: params.name.clone(),score: 0});
     }
 
-    let event = RoomEvent::Join {
+    let event = RoomEvent::Join { // what everyone in the room sees when a player joins
         player: params.name.clone(),
-        room: params.room.clone(),
     };
 
     let json = serde_json::to_string(&event).unwrap();
 
-    // println! ("{}",json);
     let _ = room.tx.send(json); // ** where the event message is sent through sse to clients **
 
-    let view = RoomStateView {
+    let view = RoomStateView { // what the joining player sees
         round_num: room.round_num,
         players: room.players.clone(),
         word_list: room.words.clone(),
@@ -213,25 +228,57 @@ async fn start_round_handler(
         room.assignments = Assignments::new();
         room.assignments.assign_random_words(&room.words, &room.players);
         let event = RoomEvent::RoundStart {
-            room: params.room.clone(),
+            // room: params.room.clone(),
             assignments: room.assignments.pairs.clone(),
+            round_num: room.round_num,
+            player: params.name.clone(),
         };
-
-// enum RoomEvent {
-//     Join { player: String, room: String },
-//     Kick { player: String, room: String },
-//     RoundStart { room: String, assignments: Vec<(String, String)> },
-//     Message { room: String, message: String },
-// }
 
         let json = serde_json::to_string(&event).unwrap();
         println! ("{}",json);
         let _ = room.tx.send(json);
 
-        println! ("Round started in room {}! Round number: {} Assignments: {:?}", params.room, room.round_num, room.assignments);   
         format!("Round started in room {}! Round number: {} Assignments: {:?}", params.room, room.round_num, room.assignments)
     } else {
         format!("Room {} does not exist", params.room)
+    }
+}
+
+async fn start_declaration_handler(
+    State(state): State<AppState>,
+    Query(params): Query<JoinParams>,
+) -> impl IntoResponse {
+    let mut rooms = state.rooms.lock().unwrap();
+
+    if let Some(room) = rooms.get_mut(&params.room) {
+        let event = RoomEvent::StartDeclaration {
+            player: params.name.clone(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        println! ("{}",json);
+        let _ = room.tx.send(json);
+        format!("Declaration started by {} in room {}!", params.name, params.room)
+    } else {
+        format!("Room {} does not exist", params.room)
+    }
+}
+
+async fn shots_fired_handler (
+    State(state): State<AppState>,
+    Query(params): Query<ShotsFiredParams>,
+) -> impl IntoResponse {
+    let mut rooms = state.rooms.lock().unwrap();
+    if let Some(room) = rooms.get_mut(&params.room) {
+        let event = RoomEvent::ShotsFired {
+            player: params.name.clone(),
+        };
+        
+        let json = serde_json::to_string(&event).unwrap();
+        println! ("{}",json);
+        let _ = room.tx.send(json);
+        format!("Shots fired by {} in room {}!", params.name, params.room);
+    } else {
+        format!("Room {} does not exist", params.room);
     }
 }
 
@@ -271,10 +318,12 @@ async fn main() {
 
     
     let app = Router::new()
+    .route("/events", get(events_handler))
     .route("/join", get(join_handler))
     .route("/kick", get(kick_handler))
-    .route("/events", get(events_handler))
     .route("/start_round", get(start_round_handler))
+    .route("/start_declaration", get(start_declaration_handler))
+    .route("/shots_fired", get(shots_fired_handler)) 
     .with_state(state)
     .layer(cors);
 

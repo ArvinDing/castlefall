@@ -9,7 +9,7 @@ function App() {
   const [roundOn, setRoundOn] = useState(false);
 
   const [words, setWords] = useState(["apple", "banana", "pear", "apple", "banana", "pear", "apple", "banana", "pear", "apple", "banana", "pear"]);
-  const [yourWord, _setYourWord] = useState("apple");
+  const [yourWord, _setYourWord] = useState("");
 
   const [joined, setJoined] = useState(false);  // new state
 
@@ -17,7 +17,12 @@ function App() {
   const [timeLeft, _setTimeLeft] = useState(60); // 60 seconds
 
 
-  const [players, setPlayers] = useState([["arv", 1], ["neil", 2], ["suhas", 2]]); // track players in room
+  const [players, setPlayers] = useState([
+    { name: "arv", score: 1 },
+    { name: "neil", score: 2 },
+    { name: "suhas", score: 2 }
+  ]); // track players in room
+
   useEffect(() => {
     if (room) {
       document.title = `Room ${room}`;
@@ -25,8 +30,12 @@ function App() {
       document.title = "Castlefall";
     }
   }, [room]);
+
+  useEffect(() => {
+    if (roundOn) return;
+    _setYourWord("");
+  }, [roundOn]);
  
-  // Connect to SSE (mocked for now)
   useEffect(() => {
 
     if (!joined || !name || !room ) return;  
@@ -35,10 +44,29 @@ function App() {
     events.onmessage = (event) => {
       const info = JSON.parse(event.data);
       setMessages((prev) => [...prev, info]);
-      if (info["type"]==="Join"){
-        setPlayers((players)=>[...players, { name: info["player"], score: 0 }] );
+      if (info.type==="Join"){
+        for (let p of players) {
+          if (p.name===info.player){
+            return; // player already exists
+          }
+        }
+        setPlayers((players)=>[...players, { name: info.player, score: 0 }] );
+      } else if (info.type==="RoundStart"){
+        let assignments = info.assignments;
+        for (const [player, word] of assignments) {
+          if (player === name) {
+            _setYourWord(word);
+          }
+        }
+        setRoundOn(true);
+        setRound(info.round_num);
+      } else if (info.type==="StartDeclaration"){
+        _setDeclarationStarted(true);
+        _setTimeLeft(60);
+      } else if (info.type=="ShotsFired"){
+        _setDeclarationStarted(false);
+        setRoundOn(false);
       }
-
       console.log("event", event);      
     };
     return () => events.close(); 
@@ -71,34 +99,69 @@ function App() {
     }
   };
 
-  const startDeclaration = () => {
-    console.log("Declaration started");
+  useEffect(() => {
+    if (!declarationStarted) return;
+    const id = setInterval(() => {
+      _setTimeLeft(prev => {
+        if (prev <= 1) {
+          _setDeclarationStarted(false);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(id);
+  }, [declarationStarted]);
+
+  const startDeclaration = async() => {
+    try {
+      console.log("Declaration started");
+      const response = await fetch (
+        `http://127.0.0.1:3000/start_declaration?name=${encodeURIComponent(name)}&room=${encodeURIComponent(room)}`
+      );
+
+      if (!response.ok) {
+        throw new Error(`Server error: ${response.status}`);
+      }
+      const data = await response.text();
+      console.log("Server response:", data);
+      _setDeclarationStarted(true);
+      _setTimeLeft(60);
+    } catch (err) {
+      console.error("Failed to start declaration:", err);
+      alert("Failed to start declaration.");
+    }
   };
 
   const startRound = async() => {
     console.log("Start round");
     try {
       const response = await fetch (
-        `http://127.0.0.1:3000/start_round?room=${encodeURIComponent(room)}`
+        `http://127.0.0.1:3000/start_round?name=${encodeURIComponent(name)}&room=${encodeURIComponent(room)}`
       );
       if (!response.ok) {
         throw new Error(`Server error: ${response.status}`);
       }
-      const data = await response;
+      const data = await response.text();
       console.log("Server response:", data);
-
-      // setWords(data.assignments);
-      // setYourWord(data.word);
-      setRoundOn(true);
     } catch (err) {
       console.error("Failed to start round:", err);
       alert("Failed to start round.");
     }
   };
 
-  const iWin = () => {
-    console.log("I win");
+  const iWin = async () => {
     try {
+      console.log("I win");
+      const response = await fetch (
+        `http://127.0.0.1:3000/shots_fired?name=${encodeURIComponent(name)}&room=${encodeURIComponent(room)}`
+      );
+      if (!response.ok) {
+        throw new Error(`Server error: ${response.status}`);
+      }
+      const data = await response.text();
+      console.log("Server response:", data);
+      _setDeclarationStarted(false);
       setRoundOn(false);
     } catch (err) {
       console.error("Failed to declare win:", err);
@@ -134,10 +197,14 @@ function App() {
           <div className="messages-container">
             <ul>
               {messages.map((msg, i) => {
-                if (msg["type"]==="Join") {
-                  return <li key={i}>Player {msg["player"]} joined the game.</li>
-                } else if (msg["type"]==="RoundStart") {
-                  return <li key={i}>Round has started.</li>
+                if (msg.type==="Join") {
+                  return <li key={i}>Player {msg.player} joined the game.</li>
+                } else if (msg.type==="RoundStart") {
+                  return <li key={i}>Player {msg.player} started Round {msg.round_num}.</li>
+                } else if (msg.type==="StartDeclaration") {
+                  return <li key={i}>Player {msg.player} started declaration.</li>
+                } else if (msg.type==="ShotsFired") {
+                  return <li key={i}>Player {msg.player} fired shots!</li>
                 } else {
                   return <li key={i}>{msg}</li>
                 }
@@ -181,19 +248,19 @@ function App() {
               alignItems: "flex-start" // aligns buttons to the left
             }}
           >
-            {!declarationStarted && (
+            {roundOn && !declarationStarted && (
               <button onClick={startDeclaration} className="button-modern">
                 Start Declaration
               </button>
             )}
+            {roundOn && (
+              <button onClick={iWin} className="button-modern">
+                Shot Fired
+              </button> 
+            )}
             {!roundOn && (
               <button onClick={startRound} className="button-modern">
                 Start Round
-              </button> 
-            )}
-            {!declarationStarted && (
-              <button onClick={iWin} className="button-modern">
-                Shot Fired
               </button> 
             )}
           </div>
