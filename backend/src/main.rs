@@ -40,7 +40,7 @@ enum RoomEvent {
     // RoundStart { room: String, assignments: Vec<(String, String)> },
     RoundStart { assignments: Vec<(String, String)>, round_num: i32, player: String },
     StartDeclaration { player: String },
-    ShotsFired { player: String },
+    ShotsFired { player: String, players: Vec<Player> },
     Message { room: String, message: String },
 }
 
@@ -246,7 +246,7 @@ async fn start_round_handler(
 
 async fn start_declaration_handler(
     State(state): State<AppState>,
-    Query(params): Query<JoinParams>,
+    Query(params): Query<StartDeclarationParams>,
 ) -> impl IntoResponse {
     let mut rooms = state.rooms.lock().unwrap();
 
@@ -269,16 +269,42 @@ async fn shots_fired_handler (
 ) -> impl IntoResponse {
     let mut rooms = state.rooms.lock().unwrap();
     if let Some(room) = rooms.get_mut(&params.room) {
+        let mut winning_word = String::new();
+        for (name, word) in &room.assignments.pairs {
+            if name == &params.name {
+                winning_word = word.clone();
+                break;
+            }
+        }
+        if winning_word.is_empty() {
+            return format!("Player {} has no assigned word in room {}", params.name, params.room);
+        }
+        let mut winners = vec![];
+        for (name, word) in &room.assignments.pairs {
+            if word == &winning_word {
+                winners.push(name.clone());
+            }
+        }
+        if winners.is_empty() {
+            return format!("No winners found for word {} in room {}", winning_word, params.room);
+        }
+        for player in &mut room.players {
+            if winners.contains(&player.name) {
+                player.score += 1;
+            }
+        }
+        println!("Winners for word {}: {:?}", winning_word, winners);
         let event = RoomEvent::ShotsFired {
             player: params.name.clone(),
+            players: room.players.clone(),
         };
         
         let json = serde_json::to_string(&event).unwrap();
         println! ("{}",json);
         let _ = room.tx.send(json);
-        format!("Shots fired by {} in room {}!", params.name, params.room);
+        format!("Shots fired by {} in room {}!", params.name, params.room)
     } else {
-        format!("Room {} does not exist", params.room);
+        format!("Room {} does not exist", params.room)
     }
 }
 
@@ -314,7 +340,9 @@ async fn main() {
     };
     let cors = CorsLayer::new()
     .allow_origin(Any)  
-    .allow_methods(Any);
+    .allow_methods(Any)
+    .allow_headers(Any);
+
 
     
     let app = Router::new()

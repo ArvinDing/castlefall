@@ -64,6 +64,7 @@ function App() {
         _setDeclarationStarted(true);
         _setTimeLeft(60);
       } else if (info.type=="ShotsFired"){
+        setPlayers(info.players);
         _setDeclarationStarted(false);
         setRoundOn(false);
       }
